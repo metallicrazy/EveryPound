@@ -717,10 +717,28 @@ a.btn { text-decoration: none; display: inline-block; }
   const errText = e => e && (e.code === 'invalid_argument' || e.code === 'permission-denied') ? "That change wasn't saved. You may only have view access to this budget." :
                        e && e.code === 'quota_exceeded' ? "Storage is full, so that change wasn't saved." : "That change didn't save. Check your connection and try again.";
   let toastT;
-  function toast(msg, action, fn) {
-    const t = $('toast'); t.innerHTML = '<span>' + esc(msg) + '</span>' + (action ? '<button type="button">' + esc(action) + '</button>' : '');
-    if (action) t.querySelector('button').onclick = () => { t.hidden = true; clearTimeout(toastT); fn(); };
-    t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, action ? 6000 : 3000);
+  // action2 is the main choice, so it sits furthest right (right thumb)
+  function toast(msg, action, fn, action2, fn2) {
+    const t = $('toast'), btns = [[action, fn], [action2, fn2]].filter(b => b[0]);
+    t.innerHTML = '<span>' + esc(msg) + '</span>' + btns.map(b => '<button type="button">' + esc(b[0]) + '</button>').join('');
+    t.querySelectorAll('button').forEach((el, i) => el.onclick = () => { t.hidden = true; clearTimeout(toastT); btns[i][1](); });
+    t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, btns.length > 1 ? 10000 : btns.length ? 6000 : 3000);
+  }
+  // Direct debit amount changed: offer (never automatic) to change it in budgets planned ahead that haven't started
+  function offerLaterAmounts(p, lineId, v, name, undo) {
+    const t = todayISO();
+    const later = S.periods.filter(q => q.start > p.start && q.start > t && !q.archive && (q.groups || []).some(g => (g.lines || []).some(l => l.id === lineId && l.planned !== v)));
+    if (!later.length) return false;
+    const months = later.map(q => q.label.split(' ')[0].slice(0, 3)).join(', ');
+    toast(name + ' ' + money(v) + ' · ' + months + ' not changed', undo ? 'Undo' : null, undo, 'Change ' + (later.length === 1 ? months : 'them') + ' too', async () => {
+      for (const q of later) {
+        const gq = structuredClone(q.groups || []);
+        for (const g of gq) for (const l of (g.lines || [])) if (l.id === lineId) { l.planned = v; delete l.premove; }
+        await saveGroups(q, gq);
+      }
+      toast(name + ' is ' + money(v) + ' in ' + later.map(q => q.label).join(', ') + ' too');
+    });
+    return true;
   }
 
   // ---------- maths ----------
@@ -1392,7 +1410,9 @@ a.btn { text-decoration: none; display: inline-block; }
         const was = f.l.planned, groups = structuredClone(p.groups);
         for (const g of groups) for (const l of g.lines) if (l.id === lineId) { l.planned = v; if (l.debtId) l.manual = true; delete l.premove; }
         S.editing = false; saveGroups(p, groups);
-        if (was > 0 && looksLarge(v, was)) toast('Planned ' + money(v) + ' for ' + f.l.name + ' (was ' + money(was) + ')', 'Undo', () => {
+        const undoPlan = () => { const g2 = structuredClone(p.groups); for (const g of g2) for (const l of g.lines) if (l.id === lineId) l.planned = was; saveGroups(p, g2); };
+        if (f.l.dd && offerLaterAmounts(p, lineId, v, f.l.name, undoPlan)) {}
+        else if (was > 0 && looksLarge(v, was)) toast('Planned ' + money(v) + ' for ' + f.l.name + ' (was ' + money(was) + ')', 'Undo', () => {
           const g2 = structuredClone(p.groups); for (const g of g2) for (const l of g.lines) if (l.id === lineId) l.planned = was; saveGroups(p, g2);
         });
       } else { if (save && !(Number.isFinite(v) && v >= 0)) toast('Enter an amount like 19.99'); S.editing = false; render(); }
@@ -2002,6 +2022,9 @@ a.btn { text-decoration: none; display: inline-block; }
         const dst = groups.find(g => g.id === toBucket);
         toast('Moved ' + name + ' to ' + dst.name + (also ? ' (and ' + also + ' later budget' + (also === 1 ? '' : 's') + ')' : '') + aheadNote);
       }
+      else if (dd && wasDD && planned !== was && offerLaterAmounts(p, lineId, planned, name, () => {
+        const g2 = structuredClone(p.groups); for (const g of g2) for (const l of g.lines) if (l.id === lineId) l.planned = was; saveGroups(p, g2);
+      })) {}
       else if (was > 0 && planned !== was && looksLarge(planned, was)) toast('Planned ' + money(planned) + ' for ' + name + ' (was ' + money(was) + ')', 'Undo', () => {
         const g2 = structuredClone(p.groups); for (const g of g2) for (const l of g.lines) if (l.id === lineId) l.planned = was; saveGroups(p, g2);
       });
