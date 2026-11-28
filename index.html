@@ -1960,8 +1960,9 @@ a.btn { text-decoration: none; display: inline-block; }
       const name = $('edName').value.trim(), planned = toPence($('edPlan').value || '0'), due = $('edDue').value, dd = $('edDD').checked, err = $('edErr');
       if (!name) { err.textContent = 'Give the item a name.'; err.hidden = false; return; }
       if (!Number.isFinite(planned) || planned < 0) { err.textContent = 'Enter a planned amount of £0 or more, like 19.99.'; err.hidden = false; return; }
-      const p = period(), groups = structuredClone(p.groups); let debtId = null;
+      const p = period(), groups = structuredClone(p.groups); let debtId = null, wasDD = false;
       for (const g of groups) for (const l of g.lines) if (l.id === S.open.lineId) {
+        wasDD = !!l.dd;
         if (planned !== l.planned) delete l.premove;
         l.name = name; l.planned = planned; if (due) l.due = due; else delete l.due; if (dd) l.dd = true; else delete l.dd; debtId = l.debtId || null;
         if (l.debtId && $('edAuto')) { if ($('edAuto').checked) delete l.manual; else l.manual = true; }
@@ -1983,7 +1984,15 @@ a.btn { text-decoration: none; display: inline-block; }
       const toBucket = $('edBucket') ? $('edBucket').value : null;
       const moved = toBucket ? moveLineIn(groups, lineId, toBucket) : false;
       await saveGroups(p, groups);
-      if (moved) {
+      // Just switched on direct debit: it'll come out every month, so add it to budgets already planned ahead
+      const ahead = dd && !wasDD && !debtId ? await carryDDForward(p, groups, lineId) : [];
+      const aheadNote = ahead.length ? ' and added to ' + ahead.map(q => q.label).join(', ') : '';
+      if (ahead.length && !moved) {
+        toast('Saved' + aheadNote, 'Undo', async () => {
+          for (const q of ahead) { const gq = structuredClone(q.groups || []); for (const g of gq) g.lines = (g.lines || []).filter(l => l.id !== lineId); await saveGroups(q, gq); }
+        });
+      }
+      else if (moved) {
         // Carry the move into budgets already planned after this one (past budgets keep their history)
         let also = 0;
         for (const q of S.periods.filter(q => q.start > p.start && !q.archive)) {
@@ -1991,7 +2000,7 @@ a.btn { text-decoration: none; display: inline-block; }
           if (moveLineIn(gq, lineId, toBucket)) { await saveGroups(q, gq); also++; }
         }
         const dst = groups.find(g => g.id === toBucket);
-        toast('Moved ' + name + ' to ' + dst.name + (also ? ' (and ' + also + ' later budget' + (also === 1 ? '' : 's') + ')' : ''));
+        toast('Moved ' + name + ' to ' + dst.name + (also ? ' (and ' + also + ' later budget' + (also === 1 ? '' : 's') + ')' : '') + aheadNote);
       }
       else if (was > 0 && planned !== was && looksLarge(planned, was)) toast('Planned ' + money(planned) + ' for ' + name + ' (was ' + money(was) + ')', 'Undo', () => {
         const g2 = structuredClone(p.groups); for (const g of g2) for (const l of g.lines) if (l.id === lineId) l.planned = was; saveGroups(p, g2);
@@ -2000,6 +2009,27 @@ a.btn { text-decoration: none; display: inline-block; }
       if (S.open && S.open.page === 'edit') closeEditPage(); else renderDrawer(true);
     }
   });
+
+  // Copy a line that's just become a direct debit into budgets planned ahead that haven't started.
+  // Same bucket (by id, then by name), due date moved on by the months between, plan from before any
+  // money was moved. Skipped where the budget already has it (same line, or same name in that bucket).
+  async function carryDDForward(p, groups, lineId) {
+    const t = todayISO(), src = groups.find(g => (g.lines || []).some(l => l.id === lineId)); if (!src) return [];
+    const l = src.lines.find(x => x.id === lineId), done = [];
+    const monthsTo = q => (+q.id.slice(0, 4) - +p.id.slice(0, 4)) * 12 + (+q.id.slice(5, 7) - +p.id.slice(5, 7));
+    for (const q of S.periods.filter(q => q.start > p.start && q.start > t && !q.archive)) {
+      const gq = structuredClone(q.groups || []);
+      if (gq.some(g => (g.lines || []).some(x => x.id === lineId))) continue;
+      const dst = gq.find(g => g.id === src.id) || gq.find(g => g.name.trim().toLowerCase() === src.name.trim().toLowerCase());
+      if (!dst) continue;
+      if ((dst.lines || []).some(x => x.name.trim().toLowerCase() === l.name.trim().toLowerCase())) continue;
+      const x = { id: l.id, name: l.name, planned: l.premove ? l.premove.planned : l.planned, dd: true };
+      if (l.due) x.due = addMonthsISO(l.due, monthsTo(q));
+      dst.lines = dst.lines || []; dst.lines.push(x);
+      await saveGroups(q, gq); done.push(q);
+    }
+    return done;
+  }
 
   // ---------- boot ----------
   async function boot(db) {
